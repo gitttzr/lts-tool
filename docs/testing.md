@@ -31,6 +31,7 @@
   bash test-linux-server-tool.sh
   bash test-health.sh
   bash test-bbr.sh
+  bash test-menu6.sh
   bash test-shortcut.sh
   bash test-dns.sh
   bash test-key-input.sh
@@ -46,6 +47,7 @@
 | [主回归](../test-linux-server-tool.sh) | SSH 配置优先级、端口和地址，密钥生成与撤销，迁移、下载 Shell、更新失败、救援与授权 |
 | [健康守护](../test-health.sh) | 探测失败阈值、冷却、停服和待确认跳过、默认启用 |
 | [BBR](../test-bbr.sh) | 模拟内核、幂等写入、开机重放和权限失败 |
+| [菜单 6](../test-menu6.sh) | 从菜单及 CLI 进入，模拟权限拒绝、SSH 待确认、zram 优先、小机双层 Swap、zswap 降级、启停、sysctl 与 mq 保护、journald 与 nofile、配置冲突和回滚重试、独立升级、两条 BBR CLI 及原配置保留 |
 | [快捷查询](../test-shortcut.sh) | Tailscale 状态输出、退出码和提前返回 |
 | [DNS](../test-dns.sh) | 冲突边界、Netplan 和 networkd、租约比对、接口刷新与配置权限 |
 | [公钥输入](../test-key-input.sh) | 空配置、错误重试、取消、导入流程 |
@@ -69,3 +71,4 @@
 2. **存量升级**。准备长期公钥、不同年龄的旧临时记录及自定义前缀。检查升级保留有效授权并清理到期项。分别核对前置校验失败、内容相同、备份后替换失败、成功替换时的当前程序和备份版本。验证程序回退与服务兼容性。
 3. **SSH 恢复**。在保留控制台和已有会话的前提下，分别检查新连接确认、超时回退、待确认时重启、socket 状态恢复和紧急恢复。记录原连接与新连接各自结果。
 4. **网络与启动**。按目标环境验证 DNS 失败恢复、DHCP 比对、Tailscale 登录与私网访问、BBR 重启后状态。缺少对应网络或内核能力时单列未验证项目。
+5. **菜单 6**。隔离用例替代系统命令，未覆盖真实换页、systemd 启动顺序或软件包升级。仅在专门获准的可重建机器上按[菜单 6 运维步骤](operations.md#menu6)对照优化前、重启后和回滚后的 Swap、队列、内核参数、日志限制与新登录会话。系统升级另行验证。

@@ -119,6 +119,35 @@ sudo bash -n /var/lib/linux-server-tool/lts-tool.previous &&
 
 安装前会确认有效上游、地址冲突和 tailscale.com、pkgs.tailscale.com 的解析。运行中的 Tailscale 使用 `100.100.100.100` 时按可能的 MagicDNS 处理。检查不通过会停止安装。
 
+<a id="menu6"></a>
+
+## 菜单 6 · 系统与网络优化
+
+适用于 Ubuntu 22.04 / 24.04 个人 VPS。先确认 SSH 变更已完成，保留控制台。使用 `sudo lts-tool` 进入主菜单 6。
+
+| 选择 | 执行内容与检查 |
+| --- | --- |
+| 1 一键优化 | 确认后执行。IPv4 转发默认选是，输入 `n` 保持现值。转发会影响接口和路由行为，先核对防火墙转发策略。无 Swap 权限时退出。不会升级软件包 |
+| 2 查看 BBR | 等同 `sudo lts-tool --bbr-status`。查看拥塞算法、默认队列及开机服务。只需 BBR 时单独运行 `sudo lts-tool --bbr-enable`，不要求 Swap 权限 |
+| 3 回滚优化 | 先确认物理内存及其他 Swap 足够接回数据，确认后仅撤销本次一键优化。不要用 SSH 专用的 `--rollback` |
+| 4 系统/内核升级 | 单独确认后运行 `apt-get update` 和 `apt-get dist-upgrade`，核对 APT 列出的新增、升级与移除项。内核更新取决于当前软件源和已安装的内核包。服务可能重启，不自动重启主机，不支持用第 3 项撤销包升级 |
+
+**内存与磁盘**。优先使用 `zramctl` 分配空闲设备，容量为物理内存的一半，优先级 100。检测到内存不超过 640 MiB 时另加 1 GiB 磁盘 Swap，优先级 10。缺少 zram 模块、设备或命令时尝试开启 zswap 并使用同样的磁盘文件。zswap 接口不可写时仅使用磁盘。创建文件前要求至少 1280 MiB 可用空间。文件系统须支持交换文件，不接管现有 Swap。
+
+**生效范围**。默认启用 BBR + fq，保留现有接口的 mq 根队列，设置 `net.ipv4.tcp_notsent_lowat=131072`。在 `/etc/sysctl.d/99-disable-mptcp.conf` 写入 `net.mptcp.enabled=0`，缺少该内核参数时跳过运行时写入。journald 重启后，持久日志目标上限 64 MiB，运行时日志 16 MiB。PAM limits 为普通用户和 root 设置软硬 `nofile=65536`，重新登录后检查，不改现有进程或服务的独立限制。
+
+```bash
+sudo systemctl status lts-tool-optimize.service
+sudo journalctl -u lts-tool-optimize.service -n 50 --no-pager
+swapon --show
+sysctl net.ipv4.ip_forward net.ipv4.tcp_notsent_lowat
+sudo lts-tool --bbr-status
+ulimit -Sn
+ulimit -Hn
+```
+
+**回滚与重试**。第 3 项停用专属单元和本工具分配的 Swap，恢复原配置文件及仍为目标值的内核参数，重启 journald。既有独立 BBR、用户其他配置和 Swap 保留。已轮转删除的日志无法恢复。若工具写入的文件后来被编辑，先保留改动并比对 `/var/lib/linux-server-tool/optimization/` 里的同名样本。文件身份变化或停用 Swap 失败时保留记录，排除冲突或释放内存后再试。不要直接删除记录或正在使用的交换文件。回退到不支持菜单 6 优化的程序版本前，先用当前版本完成优化回滚。
+
 ## 服务、健康与日志
 
 `lts-tool` 是交互程序。下表中的管理操作作用于各自的服务。计时器的 `.service` 执行完后显示 inactive 可能是正常现象，应同时检查计时器和最近日志。

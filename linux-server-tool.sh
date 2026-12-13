@@ -6,7 +6,7 @@ set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C
 umask 077
-VERSION=1.0.30
+VERSION=1.1.0
 BASE=/var/lib/linux-server-tool
 SELF=/usr/local/sbin/lts-tool
 KEY_CONFIG=/etc/lts-tool/root_authorized_keys
@@ -20,6 +20,14 @@ BBR_MODULES=/etc/modules-load.d/lts-tool-bbr.conf
 BBR_SERVICE=/etc/systemd/system/lts-tool-bbr.service
 NETWORKD_CONFIG=/etc/systemd/network
 SYSTEMD_CONFIG=/etc/systemd/system
+OPT_STATE=$BASE/optimization
+OPT_RUN=/run/lts-tool-optimization
+OPT_UNIT=$SYSTEMD_CONFIG/lts-tool-optimize.service
+OPT_NET=/etc/sysctl.d/99-lts-tool-network.conf
+OPT_MPTCP=/etc/sysctl.d/99-disable-mptcp.conf
+OPT_LOG=/etc/systemd/journald.conf.d/90-lts-tool.conf
+OPT_LIMITS=/etc/security/limits.d/90-lts-tool-nofile.conf
+ZSWAP=/sys/module/zswap/parameters/enabled
 
 bbr_status() {
     say "当前 TCP 拥塞控制：$(sysctl -n net.ipv4.tcp_congestion_control)"
@@ -29,9 +37,10 @@ bbr_status() {
         say 'BBR 开机应用服务：已启用'
     else say 'BBR 开机应用服务：未启用'; fi
     say "持久配置：$BBR_SYSCTL"
+    if systemctl is-enabled --quiet lts-tool-optimize.service; then say "一键优化开机应用已启用：$OPT_NET"; fi
     say '默认算法作用于新 TCP 连接；现有连接及接口队列不会强制重建。'
 }
-bbr_enable() {
+bbr_require() {
     need sysctl; need modprobe
     # Check support before writing persistent settings. Built-in BBR needs no load.
     if [[ " $(sysctl -n net.ipv4.tcp_available_congestion_control) " != *' bbr '* ]]; then
@@ -39,6 +48,9 @@ bbr_enable() {
     fi
     [[ " $(sysctl -n net.ipv4.tcp_available_congestion_control) " == *' bbr '* ]] || die '当前内核不支持 BBR。'
     modprobe sch_fq || die '当前内核无法加载 fq 队列模块。'
+}
+bbr_enable() {
+    bbr_require
     local file
     for file in "$BBR_SYSCTL" "$BBR_MODULES" "$BBR_SERVICE"; do
         [[ ! -L $file && ( ! -e $file || -f $file ) ]] || die "配置路径不是普通文件：$file"
@@ -72,14 +84,221 @@ EOF
     say '谷歌 BBR 已立即启用，并配置为每次开机自动应用（bbr + fq）。'
     bbr_status
 }
-bbr_menu() {
-    local c
+opt_swap_cap() { awk '/^CapEff:/ {print $2}' /proc/self/status; }
+opt_swap_check() {
+    local cap
+    cap=$(opt_swap_cap)
+    (( (16#${cap:-0} & (1 << 21)) != 0 )) || die '没有 Swap 权限（缺少 CAP_SYS_ADMIN），已退出优化。'
+    need swapon; need swapoff; need mkswap
+}
+opt_memory_mb() { awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo; }
+opt_free_mb() { df -Pm "$OPT_STATE" | awk 'NR==2 {print $4}'; }
+opt_swap_active() { awk -v dev="$1" '$1 == dev {found=1} END {exit !found}' /proc/swaps; }
+opt_check_file() {
+    local file=$OPT_STATE/swapfile
+    [[ -f $file && ! -L $file && -f $OPT_STATE/inode && $(stat -c %i "$file") == "$(<"$OPT_STATE/inode")" ]] || die 'Swap 文件已变更，保留现场。'
+}
+
+opt_swap_start() {
+    local dir=$OPT_STATE ram uuid dev='' file=$OPT_STATE/swapfile
+    opt_swap_check
+    [[ ! -e $OPT_RUN ]] || die '上次 Swap 尚未停止，请先回滚。'
+    mkdir -m 700 "$OPT_RUN"
+    ram=$(opt_memory_mb)
+    [[ $ram =~ ^[1-9][0-9]*$ ]] || die '无法读取内存容量。'
+    # Only remember the device allocated by this invocation, never assume zram0.
+    if command -v zramctl >/dev/null; then
+        modprobe zram 2>/dev/null || true
+        dev=$(zramctl --find --size "$((ram / 2))M" 2>/dev/null) || dev=''
+    fi
+    if [[ -n $dev ]]; then
+        [[ $dev =~ ^/dev/zram[0-9]+$ ]] || die 'zram 设备名异常。'
+        uuid=$(cat /proc/sys/kernel/random/uuid)
+        mkswap -U "$uuid" "$dev" || { zramctl --reset "$dev"; die 'zram 初始化失败。'; }
+        echo "$dev $uuid" > "$OPT_RUN/device"
+        swapon -p 100 "$dev" || die '无法启用 zram Swap，请检查 VPS 的 Swap 权限。'
+        echo "zram $((ram / 2)) MiB" > "$dir/mode"
+    else
+        if [[ -w $ZSWAP ]]; then
+            cat "$ZSWAP" > "$OPT_RUN/zswap"
+            echo Y > "$ZSWAP"
+            echo zswap > "$dir/mode"
+        else
+            echo 'zram、zswap 均不可用，仅使用磁盘 Swap' > "$dir/mode"
+        fi
+    fi
+    # Small VMs need a lower-priority disk reserve even with compressed RAM.
+    if [[ -z $dev ]] || (( ram <= 640 )); then
+        if [[ ! -e $file && ! -L $file ]]; then
+            (( $(opt_free_mb) >= 1280 )) || die 'Swap 文件需要至少 1280 MiB 可用空间（含预留）。'
+            dd if=/dev/zero of="$dir/swap.new" bs=1M count=1024 status=none conv=excl
+            chmod 600 "$dir/swap.new"
+            mkswap "$dir/swap.new"
+            mv "$dir/swap.new" "$file"
+            stat -c %i "$file" > "$dir/inode"
+        fi
+        opt_check_file
+        swapon -p 10 "$file" || die '无法启用磁盘 Swap，请检查权限与文件系统。'
+        echo '+ 1 GiB swapfile' >> "$dir/mode"
+    fi
+}
+opt_swap_stop() {
+    local dir=$OPT_STATE dev file=$OPT_STATE/swapfile
+    local uuid
+    if [[ -f $OPT_RUN/device ]]; then
+        read -r dev uuid < "$OPT_RUN/device"
+        [[ $dev =~ ^/dev/zram[0-9]+$ && -n $uuid && $(blkid -p -s UUID -o value "$dev") == "$uuid" ]] || die 'zram 身份已变，停止回滚。'
+        if opt_swap_active "$dev"; then swapoff "$dev" || die '无法停用 zram，请释放内存后重试。'; fi
+        zramctl --reset "$dev"
+        rm "$OPT_RUN/device"
+    fi
+    if [[ -f $dir/inode ]] && opt_swap_active "$file"; then
+        opt_check_file
+        swapoff "$file" || die '无法停用 swapfile，请释放内存后重试。'
+    fi
+    if [[ -f $OPT_RUN/zswap ]]; then
+        cat "$OPT_RUN/zswap" > "$ZSWAP"
+        rm "$OPT_RUN/zswap"
+    fi
+    if [[ -d $OPT_RUN ]]; then rmdir "$OPT_RUN"; fi
+}
+
+opt_start() {
+    opt_swap_start
+    bbr_require
+    # Set the leaf default only. Never replace an interface's mq root.
+    touch "$OPT_STATE/network-applied"
+    sysctl -p "$OPT_NET"
+    sysctl -e -p "$OPT_MPTCP"
+    [[ $(sysctl -n net.ipv4.tcp_congestion_control) == bbr && $(sysctl -n net.core.default_qdisc) == fq ]] || die 'BBR 生效验证失败。'
+}
+
+opt_forward_snapshot() {
+    # Changing ip_forward also resets the default and per-interface forwarding flags.
+    local path
+    for path in /proc/sys/net/ipv4/conf/{all/accept_redirects,*/forwarding}; do
+        [[ $path != */all/forwarding && -f $path ]] || continue
+        echo "${path#/proc/sys/} = $(<"$path")"
+    done
+}
+
+opt_rollback() {
+    local dir=$OPT_STATE file name key before target current
+    [[ -d $dir ]] || { say '没有本工具的一键优化记录。'; return 0; }
+    if [[ -e $dir/swapfile || -L $dir/swapfile ]]; then
+        opt_check_file
+    fi
+    for file in "$OPT_UNIT" "$OPT_NET" "$OPT_MPTCP" "$OPT_LOG" "$OPT_LIMITS"; do
+        name=${file##*/}
+        [[ -f $dir/wrote-$name ]] || continue
+        [[ ! -L $file ]] && { [[ ! -e $file ]] || cmp -s "$dir/$name" "$file" || cmp -s "$dir/old-$name" "$file"; } || die "配置已变更，保留现场：$file"
+    done
+    if [[ -f $dir/unit-loaded ]]; then
+        systemctl stop lts-tool-optimize.service
+        systemctl disable lts-tool-optimize.service
+    fi
+    # A failed oneshot may have created swap before systemd marked it active.
+    opt_swap_stop
+    if [[ -f $dir/network-applied ]]; then
+        while read -r key before target; do
+            current=$(sysctl -n "$key")
+            if [[ $current == "$target" && $target != "$before" ]]; then
+                sysctl -w "$key=$before"
+                if [[ $key == net.ipv4.ip_forward ]]; then sysctl -e -p "$dir/forward"; fi
+            fi
+        done < "$dir/before"
+    fi
+    for file in "$OPT_UNIT" "$OPT_NET" "$OPT_MPTCP" "$OPT_LOG" "$OPT_LIMITS"; do
+        name=${file##*/}
+        [[ -f $dir/wrote-$name ]] || continue
+        if [[ -f $dir/old-$name ]]; then cp -a "$dir/old-$name" "$file"; else rm -f "$file"; fi
+    done
+    if [[ -f $dir/unit-loaded ]]; then systemctl daemon-reload; fi
+    if [[ -f $dir/journal ]]; then systemctl restart systemd-journald.service; fi
+    rm -f -- "$dir"/{before,forward,network-applied,unit-loaded,journal,mode,inode,swap.new,swapfile}
+    for file in "$OPT_UNIT" "$OPT_NET" "$OPT_MPTCP" "$OPT_LOG" "$OPT_LIMITS"; do
+        name=${file##*/}
+        rm -f -- "$dir/$name" "$dir/old-$name" "$dir/wrote-$name"
+    done
+    rmdir "$dir"
+    say '系统与网络优化已回滚。'
+}
+
+opt_apply() (
+    local dir=$OPT_STATE file name key value target
+    opt_swap_check
+    [[ ! -e $dir && ! -e $OPT_RUN ]] || die '已有优化记录，请先回滚再重新优化。'
+    [[ ! -e $OPT_UNIT ]] && ! unit_exists lts-tool-optimize.service || die '已存在同名单元，未接管。'
+    for file in "$OPT_UNIT" "$OPT_NET" "$OPT_MPTCP" "$OPT_LOG" "$OPT_LIMITS"; do
+        [[ ! -L $file && ( ! -e $file || -f $file ) ]] || die "配置路径不是普通文件：$file"
+    done
+    bbr_require
+    mkdir -m 700 "$dir"
+    trap 'rc=$?; trap - EXIT; say "优化失败，尝试回滚。"; opt_rollback; exit "$rc"' EXIT
+    {
+        if [[ $1 == yes ]]; then echo 'net.ipv4.ip_forward = 1'; fi
+        echo 'net.ipv4.tcp_notsent_lowat = 131072'
+        echo 'net.core.default_qdisc = fq'
+        echo 'net.ipv4.tcp_congestion_control = bbr'
+    } > "$dir/${OPT_NET##*/}"
+    echo 'net.mptcp.enabled = 0' > "$dir/${OPT_MPTCP##*/}"
+    while read -r key _ target; do
+        if ! value=$(sysctl -n "$key" 2>/dev/null); then
+            [[ $key == net.mptcp.enabled ]] && continue
+            die "无法读取内核参数：$key"
+        fi
+        echo "$key $value $target" >> "$dir/before"
+        if [[ $key == net.ipv4.ip_forward && $value != "$target" ]]; then opt_forward_snapshot > "$dir/forward"; fi
+    done < <(cat "$dir/${OPT_NET##*/}" "$dir/${OPT_MPTCP##*/}")
+    printf '[Journal]\nSystemMaxUse=64M\nRuntimeMaxUse=16M\n' > "$dir/${OPT_LOG##*/}"
+    printf '* - nofile 65536\nroot - nofile 65536\n' > "$dir/${OPT_LIMITS##*/}"
+    cat > "$dir/${OPT_UNIT##*/}" <<EOF
+[Unit]
+Description=lts-tool swap and network settings
+After=systemd-sysctl.service procps.service lts-tool-bbr.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash $SELF --internal-opt-start
+ExecStopPost=/bin/bash $SELF --internal-opt-stop
+[Install]
+WantedBy=multi-user.target
+EOF
+    for file in "$OPT_UNIT" "$OPT_NET" "$OPT_MPTCP" "$OPT_LOG" "$OPT_LIMITS"; do
+        name=${file##*/}
+        if [[ -f $file ]]; then cp -a "$file" "$dir/old-$name"; fi
+        touch "$dir/wrote-$name"
+        install -D -m 644 "$dir/$name" "$file"
+    done
+    systemctl daemon-reload
+    touch "$dir/unit-loaded"
+    systemctl enable --now lts-tool-optimize.service || die 'Swap 或网络应用失败，请检查 VPS 的 Swap 权限和单元日志。'
+    touch "$dir/journal"
+    systemctl restart systemd-journald.service
+    trap - EXIT
+    say "优化完成：$(<"$dir/mode")，BBR + fq，日志限额已应用。nofile 在新登录时生效。"
+)
+opt_upgrade() {
+    need apt-get
+    apt-get update
+    apt-get dist-upgrade
+    say '升级命令已完成。若安装了新内核，请自行安排重启。'
+}
+opt_menu() {
+    local c answer forward
     while true; do
-        say $'\n谷歌 BBR（Ubuntu 22.04）：\n1) 启用并永久启用 BBR\n2) 查看 BBR 状态\n0) 返回'
+        say $'\n系统与网络优化（Ubuntu 22.04 / 24.04）\n1) 一键优化（含 BBR）\n2) 查看 BBR 状态\n3) 回滚一键优化\n4) 系统/内核升级\n0) 返回'
         read -r -p '请选择：' c
         case $c in
-            1) bash "$SELF" --bbr-enable || say 'BBR 启用未完成，请查看上方错误。';;
+            1) ask '将配置 Swap（可能占用 1 GiB 磁盘）、网络、日志和 nofile。继续？' || continue
+               read -r -p '开启 IPv4 转发？请确认防火墙转发规则 [Y/n] ' answer
+               case $answer in ''|y|Y) forward=yes;; n|N) forward=no;; *) say '已取消。'; continue;; esac
+               bash "$SELF" --internal-opt-apply "$forward" || say '优化未完成，请查看上方提示。';;
             2) bash "$SELF" --bbr-status || say '无法读取 BBR 状态。';;
+            3) ask '将停用工具创建的 Swap，请确认可用内存充足。继续？' || continue
+               bash "$SELF" --internal-opt-rollback || say '回滚未完成，已保留记录。';;
+            4) ask '将更新软件源索引并升级系统及内核包，可能移除包或重启服务。继续？' || continue
+               bash "$SELF" --internal-opt-upgrade || say '系统升级未完成。';;
             0) return;; *) say '无效选择。';;
         esac
     done
@@ -1698,6 +1917,14 @@ main() {
         return
     fi
     root_check
+    # systemd starts/stops these helpers while the initiating menu owns the lock.
+    case ${1:-} in
+        --internal-opt-start) [[ -d $OPT_STATE ]] || die '缺少优化记录。'; opt_start; return;;
+        --internal-opt-stop) opt_swap_stop; return;;
+        --internal-opt-apply) run_action opt_apply "${2:-yes}"; return;;
+        --internal-opt-rollback) run_action opt_rollback; return;;
+        --internal-opt-upgrade) run_action opt_upgrade; return;;
+    esac
     need flock
     exec 9>"$BASE/lock"
     if [[ ${1:-} == --health-check ]]; then
@@ -1744,7 +1971,7 @@ main() {
     while true; do
         say ""
         say "Linux 服务器工具（版本 $VERSION）"
-        say $'1) Tailscale 管理\n2) SSH 管理\n3) 临时维护密钥（root）\n4) 更新工具\n5) 健康守护\n6) 谷歌 BBR（永久启用）\n0) 退出'
+        say $'1) Tailscale 管理\n2) SSH 管理\n3) 临时维护密钥（root）\n4) 更新工具\n5) 健康守护\n6) 系统与网络优化\n0) 退出'
         read -r -p '请选择：' c
         # Submenus run in a child, so errors return to the main menu.
         case $c in
@@ -1753,7 +1980,7 @@ main() {
             3) bash "$SELF" --internal-temp-keys || say '临时密钥操作中止，请查看提示。';;
             4) update_menu;;
             5) health_menu;;
-            6) bbr_menu;;
+            6) opt_menu;;
             0) return;; *) say '无效选择。';;
         esac
     done

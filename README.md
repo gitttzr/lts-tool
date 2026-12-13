@@ -1,6 +1,6 @@
 # Linux 服务器工具 · lts-tool
 
-在运行 systemd 和 OpenSSH 的 Linux VPS 上，通过中文菜单管理 Tailscale、SSH、临时维护密钥、更新、健康守护和 BBR。优先支持 Debian / Ubuntu，使用系统 OpenSSH。没有常驻的菜单进程。
+在运行 systemd 和 OpenSSH 的 Linux VPS 上，通过中文菜单管理 Tailscale、SSH、临时维护密钥、更新、健康守护和系统与网络优化。优先支持 Debian / Ubuntu，使用系统 OpenSSH。没有常驻的菜单进程。
 
 [安装与恢复](docs/operations.md) · [架构与文件位置](docs/architecture.md) · [测试指南](docs/testing.md) · [变更记录](CHANGELOG.md)
 
@@ -30,7 +30,9 @@
 | 3 · 临时维护密钥 | 创建、列出、单独或全部撤销、修改文件名前缀 | `sudo lts-tool --temp-key-list` |
 | 4 · 更新工具 | 查看版本与来源、更新到 main，菜单更新成功后重开 | `sudo lts-tool --version`、`sudo lts-tool --update` |
 | 5 · 健康守护 | 启用、关闭、查看状态与日志 | `sudo lts-tool --health-enable`、`--health-disable`、`--health-status` |
-| 6 · 谷歌 BBR | 查看状态或启用并持久化内核原生 BBR | `sudo lts-tool --bbr-status`、`sudo lts-tool --bbr-enable` |
+| 6 · 系统与网络优化 | 1 一键优化、2 查看 BBR、3 回滚优化、4 系统/内核升级 | 单独使用 BBR 仍可运行 `sudo lts-tool --bbr-enable`、`sudo lts-tool --bbr-status` |
+
+菜单 6 面向 Ubuntu 22.04 / 24.04、1 核 0.5 GiB 至 2 核 4 GiB 的个人 VPS。优化前先检查 Swap 权限，优先用 zram，缺设备时尝试 zswap 配合 1 GiB 交换文件。小内存机器另有磁盘兜底。优化包含 BBR、禁用 MPTCP、日志限额和新登录会话的文件句柄限制。**默认建议开启 IPv4 转发**，请先检查防火墙规则，输入 `n` 可保持原状。系统升级单独确认，不在优化回滚范围内。详见[操作与回滚](docs/operations.md#menu6)。
 
 `--version` 和 `tailscale` 直接返回，后者保留 `tailscale status` 的输出和退出码。执行文件权限通常为 `700`，非 root 用户需要 sudo。包括 `--status` 在内的常规管理命令可初始化配置并触发到期清理。安装与更新默认启用健康守护，即使已是最新版。
 
