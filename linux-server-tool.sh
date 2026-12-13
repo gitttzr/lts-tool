@@ -6,7 +6,8 @@ set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C
 umask 077
-VERSION=1.1.0
+VERSION=1.1.1
+UPDATE_REPO=https://git.ssrr2.cc/ops/lts-tool.git
 BASE=/var/lib/linux-server-tool
 SELF=/usr/local/sbin/lts-tool
 KEY_CONFIG=/etc/lts-tool/root_authorized_keys
@@ -514,19 +515,27 @@ install_self() {
 }
 update_tool() (
     no_pending
-    need curl; need sha256sum
-    local stage staged='' expected filename revision base
+    need git; need sha256sum
+    local stage staged='' expected filename revision ls_out sha ref
+    if [[ $EUID == 0 && ! -r ${HOME:-}/.netrc && -r /root/.netrc ]]; then
+        export HOME=/root
+    fi
     say "当前版本：$VERSION；正在解析最新版本并下载校验……"
-    revision=$(curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --connect-timeout 15 --max-time 60 \
-        -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/gitttzr/lts-tool/commits/main) || return $?
+    ls_out=$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+        ls-remote "$UPDATE_REPO" refs/heads/main) || die '无法连接私有仓库，请确认已配置 ~/.netrc（权限 600）与网络后重试，保留当前版本。'
+    revision=''
+    while read -r sha ref _; do
+        [[ $ref == refs/heads/main && -z $_ ]] || continue
+        revision=$sha
+        break
+    done <<< "$ls_out"
     [[ $revision =~ ^[0-9a-f]{40}$ ]] || die '无法获取有效版本编号，保留当前版本。'
-    base=https://raw.githubusercontent.com/gitttzr/lts-tool/$revision
     stage=$(mktemp -d "$BASE/update.XXXXXXXX") || return $?
-    trap 'rm -f -- "$stage/linux-server-tool.sh" "$stage/checksum" "$stage/previous"; rmdir -- "$stage"; [[ -z $staged ]] || rm -f -- "$staged"' EXIT
-    curl --proto '=https' --tlsv1.2 -fSL --retry 3 --connect-timeout 15 --max-time 180 \
-        "$base/linux-server-tool.sh" -o "$stage/linux-server-tool.sh" || return $?
-    curl --proto '=https' --tlsv1.2 -fSL --retry 3 --connect-timeout 15 --max-time 60 \
-        "$base/linux-server-tool.sh.sha256" -o "$stage/checksum" || return $?
+    trap 'rm -rf -- "$stage"; [[ -z $staged ]] || rm -f -- "$staged"' EXIT
+    GIT_TERMINAL_PROMPT=0 git -c core.hooksPath=/dev/null -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+        clone -q --depth 1 --branch main --single-branch --no-checkout "$UPDATE_REPO" "$stage/repo" || die '无法从私有仓库拉取更新，保留当前版本。'
+    git -C "$stage/repo" show "$revision:linux-server-tool.sh" > "$stage/linux-server-tool.sh" || die '读取新版脚本失败，保留当前版本。'
+    git -C "$stage/repo" show "$revision:linux-server-tool.sh.sha256" > "$stage/checksum" || die '读取校验清单失败，保留当前版本。'
     read -r expected filename < "$stage/checksum" || return $?
     [[ $expected =~ ^[0-9a-f]{64}$ && $filename == linux-server-tool.sh ]] || die '下载校验清单格式不正确，保留当前版本。'
     printf '%s  %s\n' "$expected" "$stage/linux-server-tool.sh" | sha256sum --check --status || die '下载校验失败，保留当前版本；请稍后重试。'
@@ -560,7 +569,7 @@ update_menu() {
             1) if bash "$SELF" --update; then
                    exec bash "$SELF"
                else say '更新未完成，当前版本仍可继续使用。'; fi;;
-            2) say "版本：$VERSION"; say '来源：https://github.com/gitttzr/lts-tool（main 分支）';;
+            2) say "版本：$VERSION"; say "来源：${UPDATE_REPO}（main 分支）";;
             0) return;; *) say '无效选择。';;
         esac
     done

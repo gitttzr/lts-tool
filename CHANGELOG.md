@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 — 2026-12-13
+
+- 将更新工具与安装器的上游来源切换为私有仓库 `https://git.ssrr2.cc/ops/lts-tool.git`（`main` 分支）。
+- 移除对 GitHub REST API 与 `/raw/*` 直链的依赖，改用 Git Smart HTTP（`GIT_TERMINAL_PROMPT=0` 下 `git ls-remote` 解析 40 位提交号、`git clone --depth 1 --branch main --single-branch --no-checkout` 与 `git show` 读取同提交脚本和校验清单），复用宿主机只读 `~/.netrc` 凭据且不硬编码 Token。
+- `install.sh` 补充 `git` 依赖检查与安装；同步更新主回归测试、README 与运维指南。
+
 ## 1.1.0 — 2026-12-13
 
 - 菜单 6 新增一键系统与网络优化、精准回滚和独立的系统/内核升级入口。保留单独启用及查询 BBR 的 CLI。

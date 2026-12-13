@@ -8,13 +8,13 @@
 
 ## 安装与首次使用
 
-需要 root 权限、curl、运行中的 systemd 和已安装的 OpenSSH 服务。安装器会下载 GitHub `main` 对应的版本，可能调用包管理器补齐基础依赖。指定版本、离线准备和回退见[运维指南](docs/operations.md)。
+需要 root 权限、`git`、已在当前用户主目录（通常为 `/root/.netrc`，权限 `600`）配置私有仓库 `git.ssrr2.cc` 的只读凭据（`deploy-bot`）、运行中的 systemd 和已安装的 OpenSSH 服务。安装器通过 Git Smart HTTP 从 `https://git.ssrr2.cc/ops/lts-tool.git` 的 `main` 分支获取脚本并校验，可能调用包管理器补齐基础依赖。指定版本、离线准备和回退见[运维指南](docs/operations.md)。
 
 ```bash
-(set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL https://raw.githubusercontent.com/gitttzr/lts-tool/main/install.sh -o "$f"; sudo bash "$f")
+(set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 https://git.ssrr2.cc/ops/lts-tool.git "$d"; sudo bash "$d/install.sh")
 ```
 
-如果已是 root 且没有 sudo，将末尾的 `sudo bash "$f"` 改为 `bash "$f"`。安装成功后运行 `sudo /usr/local/sbin/lts-tool`，主菜单标题会显示版本。下文的 `lts-tool` 指这个文件。
+如果已是 root 且没有 sudo，将末尾的 `sudo bash "$d/install.sh"` 改为 `bash "$d/install.sh"`。安装成功后运行 `sudo /usr/local/sbin/lts-tool`，主菜单标题会显示版本。下文的 `lts-tool` 指这个文件。
 
 1. 保持当前连接，准备 VNC 或串口控制台。需要私网访问时先在主菜单 1 安装 Tailscale 并完成登录。下文用“主菜单 → 子菜单”标记选择顺序。
 2. 在主菜单 2 的第 8 项填写长期公钥，再用第 1 项导入。配置为空时第 1 项也可直接粘贴公钥。**此项会允许 root 登录并启用密码认证**，不会设置密码或解锁账户。
@@ -28,7 +28,7 @@
 | 1 · Tailscale | 安装或更新、DNS、监听范围、节点名称、服务和授权 | `sudo lts-tool tailscale`、`sudo lts-tool --tailscale-connect` |
 | 2 · SSH | 导入公钥、关闭密码和交互式登录、端口、监听范围、回退 | `sudo lts-tool --status`、`sudo lts-tool --rollback` |
 | 3 · 临时维护密钥 | 创建、列出、单独或全部撤销、修改文件名前缀 | `sudo lts-tool --temp-key-list` |
-| 4 · 更新工具 | 查看版本与来源、更新到 main，菜单更新成功后重开 | `sudo lts-tool --version`、`sudo lts-tool --update` |
+| 4 · 更新工具 | 查看版本与来源、通过 Git Smart HTTP 更新到私有仓库 `main`（需只读 `~/.netrc`），菜单更新成功后重开 | `sudo lts-tool --version`、`sudo lts-tool --update` |
 | 5 · 健康守护 | 启用、关闭、查看状态与日志 | `sudo lts-tool --health-enable`、`--health-disable`、`--health-status` |
 | 6 · 系统与网络优化 | 1 一键优化、2 查看 BBR、3 回滚优化、4 系统/内核升级 | 单独使用 BBR 仍可运行 `sudo lts-tool --bbr-enable`、`sudo lts-tool --bbr-status` |
 

@@ -250,30 +250,61 @@ say 'PASS: hostname survives login profile reset, blank keeps name, failed login
     echo keep-temporary-key > "$BASE/temporary-keys/example/record"
     printf '#!/usr/bin/env bash\necho new\n' > "$work/update-download/linux-server-tool.sh"
     (cd "$work/update-download"; sha256sum --text linux-server-tool.sh > checksum)
-    curl() {
-        local url='' output=''
-        [[ ${download_failure:-no} == no ]] || return 22
+    [[ $UPDATE_REPO == https://git.ssrr2.cc/ops/lts-tool.git ]]
+    git() {
+        local repo_dir='' cmd=''
         while (($#)); do
             case $1 in
-                https://*) url=$1; shift;;
-                -o) output=$2; shift 2;;
-                *) shift;;
+                -c) shift 2;;
+                -C) repo_dir=$2; shift 2;;
+                *) cmd=$1; shift; break;;
             esac
         done
-        echo request >> "$work/update-requests"
-        if [[ $url == https://api.github.com/repos/gitttzr/lts-tool/commits/main ]]; then
-            printf '%s\n' "${mock_revision:-1111111111111111111111111111111111111111}"
-            return
-        fi
-        [[ $url == https://raw.githubusercontent.com/gitttzr/lts-tool/1111111111111111111111111111111111111111/* ]] || return 99
-        if [[ $url == *.sha256 ]]; then cp "$work/update-download/checksum" "$output"
-        else cp "$work/update-download/linux-server-tool.sh" "$output"; fi
+        echo "$cmd" >> "$work/update-requests"
+        case $cmd in
+            ls-remote)
+                [[ ${GIT_TERMINAL_PROMPT:-} == 0 ]] || return 91
+                [[ ${ls_failure:-no} == no ]] || return 128
+                [[ $1 == https://git.ssrr2.cc/ops/lts-tool.git && $2 == refs/heads/main ]] || return 92
+                printf '%s\trefs/heads/main\n' "${mock_revision:-1111111111111111111111111111111111111111}"
+                ;;
+            clone)
+                [[ ${GIT_TERMINAL_PROMPT:-} == 0 ]] || return 93
+                [[ ${clone_failure:-no} == no ]] || return 128
+                local dest='' saw_url=no saw_depth=no saw_nocheckout=no
+                while (($#)); do
+                    case $1 in
+                        --depth) [[ $2 == 1 ]] && saw_depth=yes; shift 2;;
+                        --branch) [[ $2 == main ]] || return 94; shift 2;;
+                        --no-checkout) saw_nocheckout=yes; shift;;
+                        --single-branch|-q) shift;;
+                        https://git.ssrr2.cc/ops/lts-tool.git) saw_url=yes; shift;;
+                        *) dest=$1; shift;;
+                    esac
+                done
+                [[ $saw_url == yes && $saw_depth == yes && $saw_nocheckout == yes && -n $dest ]] || return 95
+                mkdir -p "$dest"
+                ;;
+            show)
+                [[ -d $repo_dir ]] || return 96
+                [[ ${show_failure:-no} == no ]] || return 128
+                case $1 in
+                    1111111111111111111111111111111111111111:linux-server-tool.sh)
+                        cat "$work/update-download/linux-server-tool.sh";;
+                    1111111111111111111111111111111111111111:linux-server-tool.sh.sha256)
+                        cat "$work/update-download/checksum";;
+                    *) return 97;;
+                esac
+                ;;
+            *) return 99;;
+        esac
     }
     update_tool > /dev/null
     cmp "$SELF" "$work/update-download/linux-server-tool.sh"
     cmp "$BASE/lts-tool.previous" "$work/update-old"
     cmp "$KEY_CONFIG" "$work/permanent.pub"
     grep -qx keep-temporary-key "$BASE/temporary-keys/example/record"
+    [[ -z $(find "$BASE" -maxdepth 1 -name 'update.*' -print) ]]
     update_tool > "$work/update-current-output"
     [[ $(wc -l < "$work/update-activated") == 2 ]]
     grep -q '已经是仓库最新版本' "$work/update-current-output"
@@ -281,10 +312,18 @@ say 'PASS: hostname survives login profile reset, blank keeps name, failed login
     printf '%064d  linux-server-tool.sh\n' 0 > "$work/update-download/checksum"
     if (update_tool) > /dev/null 2>&1; then exit 1; fi
     cmp "$SELF" "$work/update-download/linux-server-tool.sh"
-    download_failure=yes
+    ls_failure=yes
     if (update_tool) > /dev/null 2>&1; then exit 1; fi
     cmp "$SELF" "$work/update-download/linux-server-tool.sh"
-    download_failure=no
+    ls_failure=no
+    clone_failure=yes
+    if (update_tool) > /dev/null 2>&1; then exit 1; fi
+    cmp "$SELF" "$work/update-download/linux-server-tool.sh"
+    clone_failure=no
+    show_failure=yes
+    if (update_tool) > /dev/null 2>&1; then exit 1; fi
+    cmp "$SELF" "$work/update-download/linux-server-tool.sh"
+    show_failure=no
     mock_revision='invalid-revision'
     if (update_tool) > /dev/null 2>&1; then exit 1; fi
     cmp "$SELF" "$work/update-download/linux-server-tool.sh"

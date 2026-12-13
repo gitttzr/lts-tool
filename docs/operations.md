@@ -6,7 +6,7 @@
 
 适用于使用 systemd 的常见 Linux VPS，优先 Debian / Ubuntu。需要 root、Bash、coreutils、util-linux（flock）、iproute2、OpenSSH 服务和客户端工具。先确认 `ssh.service` 或 `sshd.service` 已加载。工具默认启用健康守护，缺少 SSH 服务或 `ssh-keyscan` 会导致启用失败。临时授权和过期清理要求 root 主目录为 `/root`。
 
-- 在线安装器依赖 curl 和有效的 CA 证书。若缺少它检查的基础命令，可能通过 apt-get、dnf 或 yum 安装软件包。它不会为你安装 OpenSSH 服务。
+- 在线安装器与更新器通过 Git Smart HTTP 访问私有仓库 `https://git.ssrr2.cc/ops/lts-tool.git`（服务端仅放行 Git 协议，不开放 REST API 或 `/raw/*`），依赖 `git`、有效的 CA 证书以及当前用户（通常为 `/root/.netrc`，权限 `600`）中的只读凭据（`deploy-bot`）。若缺少安装器检查的基础命令，可能通过 apt-get、dnf 或 yum 安装软件包。它不会为你安装 OpenSSH 服务。
 - SSH 切换和回退中的遗留监听清理可能使用 `/usr/bin/python3`、Linux pidfd、`ss` 和 `/proc`。Netplan DNS 还需要系统 Python 3 的 PyYAML。具体检查见[测试指南](testing.md)。
 - 保留 VNC 或串口入口，先验证长期公钥能新建连接。确认没有待确认的 SSH 修改。**旧版临时密钥可能在升级时立即失效**，详见下文。不要把临时密钥作为升级期间唯一的登录途径。
 
@@ -14,37 +14,39 @@
 
 ### 在线安装最新版
 
-在服务器上下载并检查安装器后执行。下面的命令将临时文件保留到子 Shell 退出。已登录 root 时可省略 sudo。
+在服务器上浅克隆安装器并核对后执行（需先配置 `git.ssrr2.cc` 的只读 `~/.netrc`，权限 `600`）。下面的命令将临时目录保留到子 Shell 退出。已登录 root 时可省略 sudo。
 
 ```bash
 (
   set -e
-  f=$(mktemp)
-  trap 'rm -f "$f"' EXIT
-  curl -fsSL https://raw.githubusercontent.com/gitttzr/lts-tool/main/install.sh -o "$f"
-  cat "$f"
+  d=$(mktemp -d)
+  trap 'rm -rf "$d"' EXIT
+  GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 https://git.ssrr2.cc/ops/lts-tool.git "$d"
+  cat "$d/install.sh"
   read -r -p '已核对脚本，输入 INSTALL 继续：' answer
   [[ "$answer" == INSTALL ]] || exit 1
-  sudo bash "$f"
+  sudo bash "$d/install.sh"
 )
 ```
 
-请在交互式 Bash 中执行，检查中发现异常时留空回车取消。安装器通过 GitHub API 解析 main 的提交，从该提交下载脚本与 SHA-256 清单，检查文件名、摘要和 Bash 语法后运行 `--install`。同源校验可检测损坏与版本不一致，不能独立证明发布者身份。
+请在交互式 Bash 中执行，检查中发现异常时留空回车取消。安装器通过 `git ls-remote` 解析 `main` 的提交号，浅克隆（`--depth 1 --no-checkout`）后用 `git show` 从同一提交读取主脚本与 SHA-256 清单，检查文件名、摘要和 Bash 语法后运行 `--install`。同源校验可检测损坏与版本不一致，不能独立证明发布者身份。
 
 ### 指定版本或离线准备
 
-从可信的[提交历史](https://github.com/gitttzr/lts-tool/commits/main/)确认所需版本及完整提交号。即使下载旧提交的安装器，它仍会查询 main。要固定版本，直接取得该提交的主脚本和清单。
+从可信的本地仓库或提交历史确认所需版本及完整提交号。即使运行旧提交的 `install.sh`，它仍会查询 `main`。要固定版本，直接从私有仓库导出该提交的主脚本和清单。
 
-在新建的空目录运行以下下载步骤。把占位符替换为核实过的完整提交号。
+在新建的空目录运行以下导出步骤。把占位符替换为核实过的完整提交号。
 
 ```bash
 (
   set -e
   rev='替换为40位小写十六进制提交号'
   [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
-  base="https://raw.githubusercontent.com/gitttzr/lts-tool/$rev"
-  curl -fsSL "$base/linux-server-tool.sh" -o linux-server-tool.sh
-  curl -fsSL "$base/linux-server-tool.sh.sha256" -o linux-server-tool.sh.sha256
+  d=$(mktemp -d)
+  trap 'rm -rf "$d"' EXIT
+  GIT_TERMINAL_PROMPT=0 git clone -q --no-checkout https://git.ssrr2.cc/ops/lts-tool.git "$d"
+  git -C "$d" show "$rev:linux-server-tool.sh" > linux-server-tool.sh
+  git -C "$d" show "$rev:linux-server-tool.sh.sha256" > linux-server-tool.sh.sha256
 )
 ```
 
@@ -73,7 +75,7 @@ sudo /usr/local/sbin/lts-tool
 
 1. 检查长期登录路径和云控制台。旧记录缺少 `valid-days` 时按创建起 24 小时处理，时间不可用时尝试用公钥文件修改时间。新建记录默认 3 天。清理按周期执行，也可能在启动菜单、安装或更新时发生。
 2. 从菜单 4 → 1 或执行 `sudo /usr/local/sbin/lts-tool --update`。成功后菜单会重开，命令行模式需自行再次启动。直接重跑在线安装器也会更新。
-3. 用 `--version` 和计时器状态核对结果。API、下载、摘要或语法检查失败时，更新器保留当前程序。若替换后的启用步骤失败，新脚本可能已经生效，应检查健康守护和过期清理两个服务的日志。
+3. 用 `--version` 和计时器状态核对结果。连接、鉴权（`~/.netrc`）、拉取、摘要或语法检查失败时，更新器保留当前程序。若替换后的启用步骤失败，新脚本可能已经生效，应检查健康守护和过期清理两个服务的日志。
 4. 长期公钥配置、有效授权、临时记录和 BBR 配置沿用。旧版内嵌公钥仅在缺少独立配置时作为文本验证并迁移。临时授权仍适用到期规则，切勿仅按文件存在判断能否登录。
 
 `--update` 在校验通过且内容不同时，先将当前程序保存到 `lts-tool.previous`，再尝试替换程序。即使随后替换失败，旧备份也可能已被覆盖，此时备份可能与当前程序相同。直接用安装器、更新前置校验失败或内容相同时均不会刷新这份备份。在控制台核对备份与当前版本，确认备份符合回退目标、与现有服务参数兼容且没有待确认 SSH 修改后，才可恢复。
