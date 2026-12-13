@@ -7,6 +7,7 @@ trap 'rm -rf "$work"' EXIT
 BBR_SYSCTL=$work/sysctl/bbr.conf
 BBR_MODULES=$work/modules/bbr.conf
 BBR_SERVICE=$work/systemd/bbr.service
+OPT_STATE=$work/optimization
 cc=cubic; qdisc=fq_codel; available='reno cubic'; enabled=no
 sysctl() {
     if [[ $1 == -n ]]; then

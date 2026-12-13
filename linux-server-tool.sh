@@ -81,6 +81,10 @@ EOF
     systemctl restart lts-tool-bbr.service
     systemctl is-enabled --quiet lts-tool-bbr.service || die 'BBR 开机服务未成功启用。'
     [[ $(sysctl -n net.ipv4.tcp_congestion_control) == bbr && $(sysctl -n net.core.default_qdisc) == fq ]] || die 'BBR 生效验证失败，请检查配置。'
+    # Only a verified standalone enable takes these two keys out of menu 6 rollback.
+    if [[ -f $OPT_STATE/network-applied ]]; then
+        sed -i '/^net\.core\.default_qdisc /d; /^net\.ipv4\.tcp_congestion_control /d' "$OPT_STATE/before"
+    fi
     say '谷歌 BBR 已立即启用，并配置为每次开机自动应用（bbr + fq）。'
     bbr_status
 }
@@ -120,8 +124,12 @@ opt_swap_start() {
         mode="zram $((ram / 2)) MiB"
     else
         if [[ -w $ZSWAP ]]; then
-            cat "$ZSWAP" > "$OPT_RUN/zswap"
-            echo Y > "$ZSWAP"
+            local zswap
+            read -r zswap < "$ZSWAP"
+            if [[ $zswap == N ]]; then
+                echo N > "$OPT_RUN/zswap"
+                echo Y > "$ZSWAP"
+            fi
             mode=zswap
         else
             mode='zram、zswap 均不可用，仅使用磁盘 Swap'
@@ -158,7 +166,9 @@ opt_swap_stop() {
         swapoff "$file" || die '无法停用 swapfile，请释放内存后重试。'
     fi
     if [[ -f $OPT_RUN/zswap ]]; then
-        cat "$OPT_RUN/zswap" > "$ZSWAP"
+        local zswap
+        read -r zswap < "$ZSWAP"
+        if [[ $zswap == Y ]]; then cat "$OPT_RUN/zswap" > "$ZSWAP"; fi
         rm "$OPT_RUN/zswap"
     fi
     if [[ -d $OPT_RUN ]]; then rmdir "$OPT_RUN"; fi
@@ -204,8 +214,17 @@ opt_rollback() {
         while read -r key before target; do
             current=$(sysctl -n "$key")
             if [[ $current == "$target" && $target != "$before" ]]; then
+                if [[ $key == net.ipv4.ip_forward ]]; then
+                    # Enabling forwarding sets forwarding flags to 1 and accept_redirects to 0.
+                    # Preserve later overrides before the global write resets both again.
+                    opt_forward_snapshot | awk '
+                        FILENAME != "-" { saved[$1]=$3; next }
+                        $3 != ($1 ~ /accept_redirects$/ ? 0 : 1) { print; next }
+                        $1 in saved { print $1, "=", saved[$1] }
+                    ' "$dir/forward" - > "$dir/forward-restore"
+                fi
                 sysctl -w "$key=$before"
-                if [[ $key == net.ipv4.ip_forward ]]; then sysctl -e -p "$dir/forward"; fi
+                if [[ $key == net.ipv4.ip_forward ]]; then sysctl -e -p "$dir/forward-restore"; fi
             fi
         done < "$dir/before"
     fi
@@ -219,7 +238,7 @@ opt_rollback() {
         systemctl reset-failed lts-tool-optimize.service 2>/dev/null || true
     fi
     if [[ -f $dir/journal ]]; then systemctl restart systemd-journald.service; fi
-    rm -f -- "$dir"/{before,forward,network-applied,unit-loaded,journal,mode,inode,swap.new,swapfile}
+    rm -f -- "$dir"/{before,forward,forward-restore,network-applied,unit-loaded,journal,mode,inode,swap.new,swapfile}
     for file in "$OPT_UNIT" "$OPT_NET" "$OPT_MPTCP" "$OPT_LOG" "$OPT_LIMITS"; do
         name=${file##*/}
         rm -f -- "$dir/$name" "$dir/old-$name" "$dir/wrote-$name"
