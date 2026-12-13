@@ -4,3 +4,6 @@ id_ed25519*
 id_rsa*
 *.bak
 *.log
+
+# Local handoff, task cards and verification reports
+/temp/
