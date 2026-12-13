@@ -516,7 +516,7 @@ install_self() {
 update_tool() (
     no_pending
     need git; need sha256sum
-    local stage staged='' expected filename revision ls_out sha ref
+    local stage staged='' expected filename revision ls_out sha ref extra
     if [[ $EUID == 0 && ! -r ${HOME:-}/.netrc && -r /root/.netrc ]]; then
         export HOME=/root
     fi
@@ -524,8 +524,8 @@ update_tool() (
     ls_out=$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
         ls-remote "$UPDATE_REPO" refs/heads/main) || die '无法连接私有仓库，请确认已配置 ~/.netrc（权限 600）与网络后重试，保留当前版本。'
     revision=''
-    while read -r sha ref _; do
-        [[ $ref == refs/heads/main && -z $_ ]] || continue
+    while read -r sha ref extra; do
+        [[ $ref == refs/heads/main && -z $extra ]] || continue
         revision=$sha
         break
     done <<< "$ls_out"

@@ -28,8 +28,8 @@ trap 'rm -rf -- "$stage"' EXIT
 ls_out=$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
     ls-remote "$UPDATE_REPO" refs/heads/main) || { echo '无法连接私有仓库，请确认已配置 ~/.netrc（权限 600）与网络后重试。' >&2; exit 1; }
 revision=''
-while read -r sha ref _; do
-    [[ $ref == refs/heads/main && -z $_ ]] || continue
+while read -r sha ref extra; do
+    [[ $ref == refs/heads/main && -z $extra ]] || continue
     revision=$sha
     break
 done <<< "$ls_out"
