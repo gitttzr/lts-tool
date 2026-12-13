@@ -14,7 +14,7 @@
 (set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 https://git.ssrr2.cc/ops/lts-tool.git "$d"; sudo bash "$d/install.sh")
 ```
 
-如果已是 root 且没有 sudo，将末尾的 `sudo bash "$d/install.sh"` 改为 `bash "$d/install.sh"`。安装成功后运行 `sudo /usr/local/sbin/lts-tool`，主菜单标题会显示版本。下文的 `lts-tool` 指这个文件。
+如果已是 root 且没有 sudo，将末尾的 `sudo bash "$d/install.sh"` 改为 `bash "$d/install.sh"`。若以非 root 用户执行，请确保当前用户和 root（`/root/.netrc`）均已配置只读凭据，或直接切换为 root 后执行。安装成功后运行 `sudo /usr/local/sbin/lts-tool`，主菜单标题会显示版本。下文的 `lts-tool` 指这个文件。
 
 1. 保持当前连接，准备 VNC 或串口控制台。需要私网访问时先在主菜单 1 安装 Tailscale 并完成登录。下文用“主菜单 → 子菜单”标记选择顺序。
 2. 在主菜单 2 的第 8 项填写长期公钥，再用第 1 项导入。配置为空时第 1 项也可直接粘贴公钥。**此项会允许 root 登录并启用密码认证**，不会设置密码或解锁账户。

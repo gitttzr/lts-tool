@@ -251,6 +251,8 @@ say 'PASS: hostname survives login profile reset, blank keeps name, failed login
     printf '#!/usr/bin/env bash\necho new\n' > "$work/update-download/linux-server-tool.sh"
     (cd "$work/update-download"; sha256sum --text linux-server-tool.sh > checksum)
     [[ $UPDATE_REPO == https://git.ssrr2.cc/ops/lts-tool.git ]]
+    # Verify real repository checksum file uses standard two-space text format (not MSYS2 '*filename').
+    grep -Eq '^[0-9a-f]{64}  linux-server-tool\.sh$' "$(dirname "$0")/linux-server-tool.sh.sha256"
     git() {
         local repo_dir='' cmd=''
         while (($#)); do
