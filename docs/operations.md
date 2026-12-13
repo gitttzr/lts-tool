@@ -52,11 +52,12 @@
 
 ```bash
 sha256sum --check linux-server-tool.sh.sha256 &&
-  bash -n linux-server-tool.sh &&
-  bash linux-server-tool.sh --version
+  bash -n linux-server-tool.sh
 ```
 
-仅在全部检查通过、版本正确并确认支持该参数后，执行 `sudo bash linux-server-tool.sh --install`。后续使用 `--update` 会重新跟随 main。
+先查看脚本入口，确认 `--version` 在初始化前返回且不写文件，才可运行 `bash linux-server-tool.sh --version`。以 root 查询 1.0.0 或 1.0.1 可能先覆盖现有程序再报错。对这两版或行为不明的版本，只核对可信提交、清单和脚本内容，切勿试跑。
+
+检查通过、版本正确且确认支持 `--install` 后，再执行 `sudo bash linux-server-tool.sh --install`。后续使用 `--update` 会重新跟随 main。
 
 ### 安装后检查
 
@@ -82,6 +83,8 @@ sudo bash -n /var/lib/linux-server-tool/lts-tool.previous &&
   sudo bash /var/lib/linux-server-tool/lts-tool.previous --version
 ```
 
+回退前，核对目标版本能否识别在用临时 root 密钥的文件名和有效期。1.0.25 及更早版本可能找不到自定义前缀的公钥，导致撤销失败。1.0.24 至 1.0.26 按 24 小时清理，可能提前撤销多天授权。若不兼容，先用当前版本撤销受影响的授权并核实结果，或暂缓回退。勿用删除登记文件代替撤销。
+
 确认无误后执行 `sudo install -m 700 /var/lib/linux-server-tool/lts-tool.previous /usr/local/sbin/lts-tool`，再核对版本。程序回退不恢复配置、计时器或已撤销的授权。跨越引入健康守护或过期清理的版本时，先安排兼容的服务管理和临时授权清理，避免旧程序无法处理已有定时任务。
 
 <a id="ssh-rescue"></a>
@@ -92,7 +95,9 @@ sudo bash -n /var/lib/linux-server-tool/lts-tool.previous &&
 - 仅私网模式把所有用户的 OpenSSH 监听限制在当前 Tailscale 地址，需要运行中的 tailscaled、Tailscale IPv4 和 `tailscale0`。切换会处理 socket 激活和服务重启。重新注册导致地址变化时，在控制台重新选择私网模式。
 - 普通变更一次一项。保留原会话，180 秒内在**新 SSH 连接**中执行脚本显示的 `/usr/local/sbin/lts-tool --confirm 实际确认码`。非 root 用户在命令前加 `sudo --preserve-env=SSH_CONNECTION`。需要放弃时执行 `sudo /usr/local/sbin/lts-tool --rollback`，或等待计时器。待确认期间不要手改 SSH 配置。重启后计时器重新计时，整机故障时无法保证恢复。
 
-**失联后**，从云控制台以 root 执行 `/usr/local/sbin/lts-tool --rescue-ssh`。它尝试修复运行目录、取消待确认回退、保留备份，直接恢复公网和私网监听，保留端口和认证策略。此操作无需确认，不会自动切回私网。核对防火墙及云安全组，用新连接验证，再按需收回公网监听。普通 `--public-ssh` 会先处理待回退项，再进行需要确认的正常切换。
+**失联后**，从云控制台以 root 执行 `/usr/local/sbin/lts-tool --rescue-ssh`。它尝试修复运行目录、取消待确认回退、保留备份，直接恢复公网和私网监听。此操作无需确认，不会自动切回私网。
+
+救援不改 sshd 的 `Port` 和认证策略，但若原先由 `ListenAddress` 或 socket 单独指定端口，实际监听端口可能变化。在控制台核实实际监听端口及防火墙、云安全组的放行范围，再用该端口新建连接验证，按需收回公网监听。普通 `--public-ssh` 会先处理待回退项，再进行需要确认的正常切换。
 
 旧版不支持救援时，按指定版本步骤取得并校验支持此参数的脚本，在控制台运行 `bash linux-server-tool.sh --rescue-ssh`。成功后再安装。服务失败时核对 `journalctl -b -u ssh.service -n 40 --no-pager`，使用 sshd 的系统将单元名替换为 `sshd.service`。
 
