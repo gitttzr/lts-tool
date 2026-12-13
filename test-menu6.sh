@@ -85,9 +85,10 @@ systemctl() {
         show) echo not-found;;
         daemon-reload) :;;
         enable) touch "$work/${!#}"
-            if [[ $2 == --now ]]; then invoke --internal-opt-start; fi;;
-        is-enabled) [[ -f $work/${!#} ]];;
-        stop) invoke --internal-opt-stop;;
+            if [[ $2 == --now ]]; then invoke --internal-opt-start || { touch "$work/failed"; return 1; }; fi;;
+        is-enabled) [[ -f $work/${!#} ]] || { echo "Missing unit: ${!#}" >&2; return 1; };;
+        stop) invoke --internal-opt-stop || true;;
+        reset-failed) [[ $2 == lts-tool-optimize.service && ! -e $OPT_UNIT ]] && rm -f "$work/failed";;
         disable) rm -f "$work/$2";;
         restart) [[ $2 == systemd-journald.service || $2 == lts-tool-bbr.service ]];;
         *) return 1;;
@@ -131,6 +132,7 @@ rm "$work/pending"
 touch "$work/denied"
 if invoke --internal-opt-apply yes > "$work/out" 2>&1; then exit 1; fi
 grep -q '无法启用 zram' "$work/out"
+[[ ! -e $work/failed ]]
 rm "$work/denied"
 clean
 echo 'PASS: capability and pending guards, rejected swapon unwinds changes'
@@ -161,19 +163,21 @@ clean
 echo 'PASS: menu defaults, zram first, BBR / mq, MPTCP, forwarding, lowat, journal, nofile, guarded rollback'
 
 echo 512 > "$work/ram"
-invoke --internal-opt-apply no >/dev/null
+invoke --internal-opt-apply no > "$work/out"
+grep -Fq '优化完成：zram 256 MiB + 1 GiB swapfile，BBR + fq' "$work/out"
 grep -qx 'zramctl --find --size 256M' "$work/events"
 grep -Fxq "swapon -p 10 $OPT_STATE/swapfile" "$work/events"
 [[ $(stat -c %a "$OPT_STATE/swapfile") == 600 && $(<"$work/net.ipv4.ip_forward") == 0 ]]
 touch "$work/busy"
 if invoke --internal-opt-rollback 2>/dev/null; then exit 1; fi
-[[ -s $OPT_STATE/swapfile ]]
+[[ -s $OPT_STATE/swapfile && -f $work/lts-tool-optimize.service ]]
 rm "$work/busy"
 invoke --internal-opt-rollback >/dev/null
 clean
 echo 2048 > "$work/ram"
 touch "$work/cloud"
-invoke --internal-opt-apply yes >/dev/null
+invoke --internal-opt-apply yes > "$work/out"
+grep -Fq '优化完成：zswap + 1 GiB swapfile，BBR + fq' "$work/out"
 [[ $(<"$ZSWAP") == Y && ! -e $work/uuid && -s $OPT_STATE/swapfile ]]
 inode=$(stat -c %i "$OPT_STATE/swapfile")
 invoke --internal-opt-stop
@@ -189,7 +193,8 @@ invoke menu <<< $'6\n4\ny\n0\n0' >/dev/null
 clean
 echo 0 > "$work/cap"
 invoke --bbr-enable >/dev/null
-invoke --bbr-status > "$work/out"
+invoke --bbr-status > "$work/out" 2> "$work/err"
+[[ ! -s $work/err ]]
 grep -q '拥塞控制：bbr' "$work/out"
 [[ -s $BBR_SYSCTL && -f $work/lts-tool-bbr.service && ! -d $OPT_STATE ]]
 echo 00200000 > "$work/cap"

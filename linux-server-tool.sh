@@ -37,7 +37,7 @@ bbr_status() {
         say 'BBR 开机应用服务：已启用'
     else say 'BBR 开机应用服务：未启用'; fi
     say "持久配置：$BBR_SYSCTL"
-    if systemctl is-enabled --quiet lts-tool-optimize.service; then say "一键优化开机应用已启用：$OPT_NET"; fi
+    if systemctl is-enabled --quiet lts-tool-optimize.service 2>/dev/null; then say "一键优化开机应用已启用：$OPT_NET"; fi
     say '默认算法作用于新 TCP 连接；现有连接及接口队列不会强制重建。'
 }
 bbr_require() {
@@ -100,7 +100,7 @@ opt_check_file() {
 }
 
 opt_swap_start() {
-    local dir=$OPT_STATE ram uuid dev='' file=$OPT_STATE/swapfile
+    local dir=$OPT_STATE ram uuid mode dev='' file=$OPT_STATE/swapfile
     opt_swap_check
     [[ ! -e $OPT_RUN ]] || die '上次 Swap 尚未停止，请先回滚。'
     mkdir -m 700 "$OPT_RUN"
@@ -117,14 +117,14 @@ opt_swap_start() {
         mkswap -U "$uuid" "$dev" || { zramctl --reset "$dev"; die 'zram 初始化失败。'; }
         echo "$dev $uuid" > "$OPT_RUN/device"
         swapon -p 100 "$dev" || die '无法启用 zram Swap，请检查 VPS 的 Swap 权限。'
-        echo "zram $((ram / 2)) MiB" > "$dir/mode"
+        mode="zram $((ram / 2)) MiB"
     else
         if [[ -w $ZSWAP ]]; then
             cat "$ZSWAP" > "$OPT_RUN/zswap"
             echo Y > "$ZSWAP"
-            echo zswap > "$dir/mode"
+            mode=zswap
         else
-            echo 'zram、zswap 均不可用，仅使用磁盘 Swap' > "$dir/mode"
+            mode='zram、zswap 均不可用，仅使用磁盘 Swap'
         fi
     fi
     # Small VMs need a lower-priority disk reserve even with compressed RAM.
@@ -139,8 +139,9 @@ opt_swap_start() {
         fi
         opt_check_file
         swapon -p 10 "$file" || die '无法启用磁盘 Swap，请检查权限与文件系统。'
-        echo '+ 1 GiB swapfile' >> "$dir/mode"
+        mode+=' + 1 GiB swapfile'
     fi
+    echo "$mode" > "$dir/mode"
 }
 opt_swap_stop() {
     local dir=$OPT_STATE dev file=$OPT_STATE/swapfile
@@ -193,12 +194,12 @@ opt_rollback() {
         [[ -f $dir/wrote-$name ]] || continue
         [[ ! -L $file ]] && { [[ ! -e $file ]] || cmp -s "$dir/$name" "$file" || cmp -s "$dir/old-$name" "$file"; } || die "配置已变更，保留现场：$file"
     done
+    # A successful systemctl stop does not guarantee ExecStopPost freed swap.
+    opt_swap_stop
     if [[ -f $dir/unit-loaded ]]; then
         systemctl stop lts-tool-optimize.service
         systemctl disable lts-tool-optimize.service
     fi
-    # A failed oneshot may have created swap before systemd marked it active.
-    opt_swap_stop
     if [[ -f $dir/network-applied ]]; then
         while read -r key before target; do
             current=$(sysctl -n "$key")
@@ -213,7 +214,10 @@ opt_rollback() {
         [[ -f $dir/wrote-$name ]] || continue
         if [[ -f $dir/old-$name ]]; then cp -a "$dir/old-$name" "$file"; else rm -f "$file"; fi
     done
-    if [[ -f $dir/unit-loaded ]]; then systemctl daemon-reload; fi
+    if [[ -f $dir/unit-loaded ]]; then
+        systemctl daemon-reload
+        systemctl reset-failed lts-tool-optimize.service 2>/dev/null || true
+    fi
     if [[ -f $dir/journal ]]; then systemctl restart systemd-journald.service; fi
     rm -f -- "$dir"/{before,forward,network-applied,unit-loaded,journal,mode,inode,swap.new,swapfile}
     for file in "$OPT_UNIT" "$OPT_NET" "$OPT_MPTCP" "$OPT_LOG" "$OPT_LIMITS"; do
